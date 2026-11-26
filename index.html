@@ -108,7 +108,7 @@
 // ---- Form structure (from Training_Form.sto) ----
 const FORM = {
   courses: ['First Aid', 'Treasury', 'Leaders Academy Level 1', 'Leaders Academy Level 2', 'Safe From Harm', 'Safety'],
-  days: ['Day 1','Day 2','Day 3','Day 4','Day 5','Day 6','Day 7','Day 8','Day 9','Construction','Practical Skills','Degla','Same City Discovery','Other City Discovery'],
+  days: ['Day 1','Day 2','Day 3','Day 4','Day 5','Day 6','Day 7','Day 8','Day 9','Construction','Practical Skills','Degla','Same City Discovery','Other City Discovery','Camp'],
   notes: ['Check in', 'Check out', 'Check In Late', 'Check out Early']
 };
 // Paste your Apps Script /exec URL here to hardcode it for everyone, or enter it in Settings.
@@ -161,7 +161,7 @@ async function loadPeople(force) {
     updatePeopleInfo(people.size ? undefined : 'Names list: could not download (' + e.message + ')');
   }
 }
-$('reloadPeople').onclick = () => loadPeople(true);
+$('reloadPeople').onclick = () => { loadPeople(true); loadLists(); };
 
 function fill(sel, list, placeholder, keep) {
   const cur = keep ?? sel.value;
@@ -171,10 +171,43 @@ function fill(sel, list, placeholder, keep) {
   if (cur && list.includes(cur)) sel.value = cur;
 }
 
-// Training course + Day: required, remembered. Note: optional, resets after each scan.
-fill($('course'), FORM.courses, '— Select —', store.get('course', ''));
-fill($('day'), FORM.days, '— Select —', store.get('day', ''));
-fill($('note'), FORM.notes, '—', '');
+// Lists + defaults come from the sheet tab "Scanner Lists" (via the script); FORM is the fallback.
+// Training course + Day: required, remembered. Note: optional, resets to its default after each scan.
+let lists = store.get('lists', null) || { courses: FORM.courses, days: FORM.days, notes: FORM.notes, defaults: {} };
+function noteDefault() { return (lists.defaults && lists.defaults.note) || ''; }
+function applyLists(applyNewDefaults) {
+  const d = lists.defaults || {};
+  const seen = store.get('seenDefaults', {});
+  let course = store.get('course', ''), day = store.get('day', '');
+  if (applyNewDefaults) {
+    // A default changed in the sheet since this phone last saw it -> switch to it.
+    if (d.course && d.course !== seen.course) course = d.course;
+    if (d.day && d.day !== seen.day) day = d.day;
+    store.set('seenDefaults', { course: d.course || '', day: d.day || '', note: d.note || '' });
+  }
+  if (!course && d.course) course = d.course;
+  if (!day && d.day) day = d.day;
+  fill($('course'), lists.courses, '— Select —', course);
+  fill($('day'), lists.days, '— Select —', day);
+  fill($('note'), lists.notes, '—', noteDefault());
+  store.set('course', $('course').value); store.set('day', $('day').value);
+}
+async function loadLists() {
+  if (!cfg.url) return;
+  try {
+    const u = new URL(cfg.url); u.searchParams.set('action', 'config');
+    if (cfg.secret) u.searchParams.set('secret', cfg.secret);
+    const r = await fetchT(u, {}, 30000);
+    const data = JSON.parse(await r.text());
+    if (!data.ok || !data.config) return; // no "Scanner Lists" tab yet -> keep current lists
+    const c = data.config;
+    if (!c.courses.length || !c.days.length) return;
+    lists = { courses: c.courses, days: c.days, notes: c.notes.length ? c.notes : FORM.notes, defaults: c.defaults || {} };
+    store.set('lists', lists);
+    applyLists(true);
+  } catch (e) {}
+}
+applyLists(false);
 $('course').onchange = () => { store.set('course', $('course').value); $('course').classList.remove('missing'); };
 $('day').onchange = () => { store.set('day', $('day').value); $('day').classList.remove('missing'); };
 
@@ -349,7 +382,7 @@ function submit(code) {
 
   const item = { code, ts: now, course: $('course').value, day: $('day').value, note: $('note').value, scanner: cfg.scanner || '', skipLookup: !!hit };
   if (hit) { item.name = hit[0]; item.troop = hit[1]; }
-  $('note').value = ''; // Note does not remember its value (per form)
+  $('note').value = noteDefault(); // Note goes back to its default after each scan
 
   // Show instantly from the phone's list; save in background.
   showPerson(code, hit ? { name: hit[0], troop: hit[1] } : null, !hit);
@@ -390,6 +423,8 @@ queue.forEach(it => { addLog(it); renderLog(it, 'waiting to save'); });
 updateQueueInfo();
 updatePeopleInfo();
 loadPeople(false);
+loadLists();
+setInterval(loadLists, 5 * 60 * 1000);
 flush();
 setInterval(flush, 15000);
 window.addEventListener('online', flush);
